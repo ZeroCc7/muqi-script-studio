@@ -396,8 +396,8 @@ function renderTopNav() {
     <header class="top-nav">
       <div class="nav-inner">
         <div class="brand">
-          <img src="./images/logo.png" class="brand-logo-img" alt="幕启" />
-          <span class="brand-title">幕启</span>
+          <img src="./images/logo.png" class="brand-logo-img" alt="幕启 Script Studio" />
+          <span class="brand-title">幕启 Script Studio</span>
         </div>
       </div>
     </header>

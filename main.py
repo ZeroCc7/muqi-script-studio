@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""短视频剧本生成器 - 古装/玄幻专项"""
+"""幕启 Script Studio - 古装/玄幻短剧创作入口"""
 
 import os
 import sys
@@ -18,7 +18,7 @@ console = Console()
 
 def print_banner():
     console.print(Panel.fit(
-        "[bold cyan]✦ 短视频剧本生成器 ✦[/bold cyan]\n"
+        "[bold cyan]✦ 幕启 Script Studio ✦[/bold cyan]\n"
         "[dim]古装 / 玄幻 短剧专项[/dim]",
         border_style="cyan",
     ))

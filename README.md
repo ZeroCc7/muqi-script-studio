@@ -1,176 +1,125 @@
-# 短视频剧本生成器
+# 幕启 Script Studio
 
-古装/玄幻短剧专项，生成可拆分为多集短视频的完整剧本。
+面向短剧创作的 AI 剧本工作台。项目提供从作品需求、故事大纲、世界观、角色设定、分集规划到正文创作的 6 步流程，支持流式 AI 生成、内容打磨、项目持久化和图片附件管理。
+
+## 功能概览
+
+- 作品需求对话：通过 AI 对话整理故事方向、题材、人物和爽点。
+- 故事大纲生成：生成多集短剧结构，并支持继续讨论后重新生成。
+- 世界观与角色设定：沉淀设定文档、角色卡和角色概念图提示词。
+- 分集规划与正文创作：按集规划剧情，再生成可编辑的剧本正文。
+- 图片与附件：支持本地附件存储，也可继续接入 Supabase Storage。
+- 项目保存：优先使用 PostgreSQL / Supabase，数据库不可用时前端可回落到本地缓存。
+
+## 技术栈
+
+- 前端：Vanilla JS + CSS，无构建步骤。
+- 后端：FastAPI + Uvicorn。
+- 数据库：PostgreSQL，或 Supabase。
+- AI：OpenAI-compatible Chat Completions SSE streaming。
+- 图像：DashScope 或 OpenAI-compatible image endpoint。
 
 ## 快速开始
 
-### macOS / Linux
+### 1. 创建虚拟环境
 
 ```bash
-# 0. 创建虚拟环境（首次运行需要）
-python3 -m venv venv
-
-# 1. 激活虚拟环境
-source venv/bin/activate
-
-# 2. 安装依赖
-pip install -r requirements.txt
-
-# 3. 设置 API Key
-export ANTHROPIC_API_KEY=你的密钥
-
-# 4. 运行
-python main.py
+python -m venv venv
 ```
 
-### Windows
-
-**PowerShell：**
+Windows PowerShell：
 
 ```powershell
-# 0. 创建虚拟环境（首次运行需要）
-python -m venv venv
-
-# 1. 激活虚拟环境
 .\venv\Scripts\Activate.ps1
-
-# 2. 安装依赖
-pip install -r requirements.txt
-
-# 3. 设置 API Key
-$env:ANTHROPIC_API_KEY="你的密钥"
-
-# 4. 运行
-python main.py
 ```
 
-> 如果遇到执行策略限制，先运行：`Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned`
-
-**CMD：**
-
-```cmd
-:: 0. 创建虚拟环境（首次运行需要）
-python -m venv venv
-
-:: 1. 激活虚拟环境
-venv\Scripts\activate.bat
-
-:: 2. 安装依赖
-pip install -r requirements.txt
-
-:: 3. 设置 API Key
-set ANTHROPIC_API_KEY=你的密钥
-
-:: 4. 运行
-python main.py
-```
-
-## 启动 Web 界面
-
-项目提供 Web 可视化操作界面，相比 `main.py` 命令行模式更直观。
-
-### macOS / Linux
+macOS / Linux：
 
 ```bash
-# 0. 创建虚拟环境（首次运行需要）
-python3 -m venv venv
-
-# 1. 激活虚拟环境
 source venv/bin/activate
-
-# 2. 安装依赖
-pip install -r requirements.txt
-
-# 3. 配置环境变量（参考 .env 文件）
-export OPENAI_API_KEY=你的密钥
-export OPENAI_BASE_URL=你的API地址
-export OPENAI_MODEL_ID=模型ID
-
-# 4. 启动服务
-uvicorn server:app --reload
 ```
 
-浏览器打开 http://127.0.0.1:8000
+### 2. 安装依赖
 
-### Windows
+```bash
+pip install -r requirements.txt
+```
 
-**PowerShell：**
+### 3. 配置环境变量
+
+复制示例配置：
+
+```bash
+cp .env.example .env
+```
+
+Windows PowerShell 可直接复制文件：
 
 ```powershell
-# 0. 创建虚拟环境（首次运行需要）
-python -m venv venv
+Copy-Item .env.example .env
+```
 
-# 1. 激活虚拟环境
-.\venv\Scripts\Activate.ps1
+至少需要配置：
 
-# 2. 安装依赖
-pip install -r requirements.txt
+```env
+OPENAI_API_KEY=your_api_key_here
+OPENAI_BASE_URL=https://api.openai.com/v1
+OPENAI_MODEL_ID=gpt-4o
+```
 
-# 3. 配置环境变量（参考 .env 文件）
-$env:OPENAI_API_KEY="你的密钥"
-$env:OPENAI_BASE_URL="你的API地址"
-$env:OPENAI_MODEL_ID="模型ID"
+推荐配置 PostgreSQL：
 
-# 4. 启动服务
+```env
+DATABASE_URL=postgresql://postgres:password@127.0.0.1:5432/muqi
+```
+
+如果暂时不接数据库，项目仍可使用浏览器本地缓存体验主要流程。
+
+### 4. 启动 Web 服务
+
+```bash
 uvicorn server:app --reload
 ```
 
-浏览器打开 http://127.0.0.1:8000
+浏览器打开：
 
-> 如果遇到执行策略限制，先运行：`Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned`
+```text
+http://127.0.0.1:8000
+```
 
-**CMD：**
+## 数据库初始化
 
-```cmd
-:: 0. 创建虚拟环境（首次运行需要）
-python -m venv venv
+使用本地 PostgreSQL 时，先创建数据库，再执行初始化脚本：
 
-:: 1. 激活虚拟环境
-venv\Scripts\activate.bat
+```bash
+psql "postgresql://postgres:password@127.0.0.1:5432/muqi" -f db/init_postgres.sql
+```
 
-:: 2. 安装依赖
-pip install -r requirements.txt
+如果使用 Supabase，按 `.env.example` 中的 `SUPABASE_URL`、`SUPABASE_SECRET_KEY` 和 `SUPABASE_BUCKET` 配置即可。
 
-:: 3. 配置环境变量（参考 .env 文件）
-set OPENAI_API_KEY=你的密钥
-set OPENAI_BASE_URL=你的API地址
-set OPENAI_MODEL_ID=模型ID
+## 项目流程
 
-:: 4. 启动服务
+```text
+作品需求 -> 故事大纲 -> 世界观 -> 角色设定 -> 分集规划 -> 正文创作
+```
+
+每个 AI 打磨步骤采用“右侧对话讨论 -> 确认重新生成 -> 替换内容”的模式，方便先明确修改意见，再生成完整版本。
+
+## 常用命令
+
+```bash
+# 启动后端和静态页面
 uvicorn server:app --reload
+
+# 运行命令行旧入口
+python main.py
 ```
 
-浏览器打开 http://127.0.0.1:8000
-
-## 工作流程
-
-```
-聊需求 → 生成大纲 → 逐集生成剧本 → 导出文件
-```
-
-1. **聊需求**：和 AI 对话，描述你想要的故事（主角、世界观、爽点等）
-2. **确认大纲**：AI 生成 10-20 集大纲，可修改或重新生成
-3. **生成剧本**：逐集生成，每集约 1-3 分钟时长
-4. **导出文件**：每集单独保存为 `.md` 文件，另有完整版合集
-
-## 输出格式
-
-```
-scripts/
-├── 00_大纲_故事标题.md      # 完整大纲
-├── 01_第1集_集标题.md       # 分集剧本
-├── 02_第2集_集标题.md
-├── ...
-└── 完整剧本_标题_时间戳.md  # 合集版本
-```
-
-每集剧本包含：
-- 开场钩子（前3秒抓眼球）
-- 分场景对白 + 旁白 + 动作描述
-- 结尾钩子（悬念/反转，让观众看下一集）
-- 下集预告关键词
+`main.py` 是早期命令行入口，当前主要开发和使用入口是 Web 界面。
 
 ## 环境要求
 
 - Python 3.10+
-- Anthropic API Key（[获取地址](https://console.anthropic.com)）
+- OpenAI-compatible API Key
+- 可选：PostgreSQL 或 Supabase
+- 可选：DashScope API Key，用于图像生成
