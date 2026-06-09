@@ -15,6 +15,7 @@
 
 - 前端：Vanilla JS + CSS，无构建步骤。
 - 后端：FastAPI + Uvicorn。
+- 桌面端：pywebview + 本地 FastAPI 服务。
 - 数据库：PostgreSQL，或 Supabase。
 - AI：OpenAI-compatible Chat Completions SSE streaming。
 - 图像：DashScope 或 OpenAI-compatible image endpoint。
@@ -87,6 +88,25 @@ uvicorn server:app --reload
 http://127.0.0.1:8000
 ```
 
+### 5. 启动桌面应用
+
+桌面版会自动启动本地 FastAPI 服务，并在独立应用窗口中打开界面：
+
+```bash
+python desktop.py
+```
+
+打包后的 Windows / macOS 应用图标使用 `images/logo.png` 派生的 `images/app-icon.ico` 和 `images/app-icon.icns`。
+
+首次打开如果缺少 API Key，可在右上角“设置”中配置 `.env` 内容。桌面应用会把用户配置写入用户目录，不写入安装目录：
+
+```text
+Windows: %APPDATA%\Muqi Script Studio\.env
+macOS:   ~/Library/Application Support/Muqi Script Studio/.env
+```
+
+保存设置后需要重启应用，新的配置才会完整生效。
+
 ## 数据库初始化
 
 使用本地 PostgreSQL 时，先创建数据库，再执行初始化脚本：
@@ -96,6 +116,32 @@ psql "postgresql://postgres:password@127.0.0.1:5432/muqi" -f db/init_postgres.sq
 ```
 
 如果使用 Supabase，按 `.env.example` 中的 `SUPABASE_URL`、`SUPABASE_SECRET_KEY` 和 `SUPABASE_BUCKET` 配置即可。
+
+## 附件存储
+
+默认使用本地附件存储：
+
+```env
+ATTACHMENT_STORAGE=local
+UPLOAD_DIR=uploads
+UPLOAD_URL_PREFIX=/uploads
+```
+
+Web 模式下，`UPLOAD_DIR` 默认相对项目目录。桌面模式下，`desktop.py` 会默认把上传文件放到用户配置目录的 `uploads` 子目录：
+
+```text
+Windows: %APPDATA%\Muqi Script Studio\uploads
+macOS:   ~/Library/Application Support/Muqi Script Studio/uploads
+```
+
+如果需要云端附件，可改用 Supabase Storage：
+
+```env
+ATTACHMENT_STORAGE=supabase
+SUPABASE_URL=https://xxxx.supabase.co
+SUPABASE_SECRET_KEY=sb_secret_your_key_here
+SUPABASE_BUCKET=character-images
+```
 
 ## 项目流程
 
@@ -111,11 +157,16 @@ psql "postgresql://postgres:password@127.0.0.1:5432/muqi" -f db/init_postgres.sq
 # 启动后端和静态页面
 uvicorn server:app --reload
 
+# 启动桌面应用
+python desktop.py
+
 # 运行命令行旧入口
 python main.py
 ```
 
-`main.py` 是早期命令行入口，当前主要开发和使用入口是 Web 界面。
+`main.py` 是早期命令行入口，当前主要开发和使用入口是 Web 界面或桌面应用。
+
+桌面应用打包命令见 `docs/desktop-app.md`。
 
 ## 环境要求
 
@@ -123,3 +174,4 @@ python main.py
 - OpenAI-compatible API Key
 - 可选：PostgreSQL 或 Supabase
 - 可选：DashScope API Key，用于图像生成
+- 桌面应用：Windows WebView2 或 macOS 系统 WebKit

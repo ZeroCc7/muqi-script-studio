@@ -12,13 +12,13 @@ from dashscope.aigc.image_generation import ImageGeneration as DSImageGen
 from dashscope.api_entities.dashscope_response import Message as DSMessage
 from pathlib import Path
 from datetime import datetime
-from dotenv import load_dotenv
 from fastapi import FastAPI, File, Request, HTTPException, UploadFile
 from fastapi.responses import StreamingResponse, FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from openai import OpenAI
 from typing import Any
 from urllib.parse import quote
+from muqi_config import CONFIG_KEYS, config_payload, load_app_env, write_user_env
 try:
     from supabase import create_client, Client
 except ImportError:  # Supabase is optional when DATABASE_URL is used.
@@ -43,19 +43,21 @@ from prompts import (
     OUTLINE_FROM_WB_SYSTEM, OUTLINE_FROM_WB_PROMPT,
 )
 
-load_dotenv()
+load_app_env()
 
+OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "").strip()
+OPENAI_BASE_URL = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1").strip()
+MODEL = os.environ.get("OPENAI_MODEL_ID", "gpt-4o").strip()
 client = OpenAI(
-    api_key=os.environ["OPENAI_API_KEY"],
-    base_url=os.environ["OPENAI_BASE_URL"],
+    api_key=OPENAI_API_KEY or "missing-api-key",
+    base_url=OPENAI_BASE_URL,
 )
-MODEL      = os.environ["OPENAI_MODEL_ID"]
 EXPORT_DIR = "./scripts"
 
-DASHSCOPE_API_KEY = os.environ.get("DASHSCOPE_API_KEY") or os.environ["OPENAI_API_KEY"]
+DASHSCOPE_API_KEY = os.environ.get("DASHSCOPE_API_KEY") or OPENAI_API_KEY
 dashscope.base_http_api_url = "https://dashscope.aliyuncs.com/api/v1"
 
-IMAGE_API_KEY  = os.environ.get("IMAGE_API_KEY") or os.environ["OPENAI_API_KEY"]
+IMAGE_API_KEY  = os.environ.get("IMAGE_API_KEY") or OPENAI_API_KEY or "missing-api-key"
 IMAGE_BASE_URL = os.environ.get("IMAGE_BASE_URL", "https://api.openai.com/v1")
 image_client   = OpenAI(api_key=IMAGE_API_KEY, base_url=IMAGE_BASE_URL)
 
@@ -147,13 +149,11 @@ def _parse_project_columns(columns: str = "*") -> list[str]:
 db: Any = None
 if USE_POSTGRES:
     _ensure_pg_schema()
-elif create_client:
+elif create_client and os.environ.get("SUPABASE_URL") and os.environ.get("SUPABASE_SECRET_KEY"):
     db = create_client(
         os.environ["SUPABASE_URL"],
         os.environ["SUPABASE_SECRET_KEY"],
     )
-else:
-    raise RuntimeError("未配置 DATABASE_URL，且 supabase 依赖不可用")
 
 app = FastAPI()
 
@@ -232,6 +232,17 @@ def sse(data: dict) -> str:
     return f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
+def _ensure_openai_config():
+    if not OPENAI_API_KEY or OPENAI_API_KEY == "your_api_key_here":
+        raise HTTPException(400, "请先在应用设置中配置 OPENAI_API_KEY，然后重启应用")
+
+
+def _require_local_request(req: Request):
+    host = req.client.host if req.client else ""
+    if host not in {"127.0.0.1", "::1", "localhost", "testclient"}:
+        raise HTTPException(403, "应用配置仅允许本机访问")
+
+
 def stream_openai(system: str, messages: list, max_tokens: int = 4000):
     full = ""
     resp = client.chat.completions.create(
@@ -249,6 +260,7 @@ def stream_openai(system: str, messages: list, max_tokens: int = 4000):
 
 
 def sse_stream(system, messages, max_tokens=4000):
+    _ensure_openai_config()
     return StreamingResponse(
         stream_openai(system, messages, max_tokens),
         media_type="text/event-stream",
@@ -344,6 +356,31 @@ async def app_js():
 @app.get("/styles.css")
 async def styles_css():
     return FileResponse("styles.css", media_type="text/css")
+
+
+@app.get("/api/app-config")
+async def app_config_get(req: Request):
+    _require_local_request(req)
+    return JSONResponse(config_payload())
+
+
+@app.post("/api/app-config")
+async def app_config_save(req: Request):
+    _require_local_request(req)
+    body = await req.json()
+    values = {
+        key: str(body.get(key, "")).strip()
+        for key in CONFIG_KEYS
+        if key in body
+    }
+    path = write_user_env(values)
+    for key in CONFIG_KEYS:
+        if key in values and values[key]:
+            os.environ[key] = values[key]
+    payload = config_payload()
+    payload["path"] = str(path)
+    payload["requiresRestart"] = True
+    return JSONResponse(payload)
 
 
 # ── AI Streaming ──────────────────────────────────────────────────────────────
@@ -639,13 +676,18 @@ def _db_remove_char_image(pid: str, cid: str, img_id: str):
 
 def _db_add_storyboard_image(pid: str, ep_num: int, img_id: str, url: str):
     """把分镜图写进 episode_plans[str(ep_num)].storyboardImages。"""
+    _db_add_storyboard_image_with_meta(pid, ep_num, {"id": img_id, "url": url})
+
+
+def _db_add_storyboard_image_with_meta(pid: str, ep_num: int, image: dict):
+    """把分镜图和生成元数据写进 episode_plans[str(ep_num)].storyboardImages。"""
     try:
         row = _project_get(pid, "episode_plans")
         plans = (row or {}).get("episode_plans") or {}
         key = str(ep_num)
         plan = plans.get(key) or {}
         imgs = plan.get("storyboardImages") or []
-        imgs.append({"id": img_id, "url": url})
+        imgs.append(image)
         plan["storyboardImages"] = imgs
         plans[key] = plan
         now = datetime.now().strftime("%Y-%m-%d %H:%M")
@@ -670,6 +712,246 @@ def _db_remove_storyboard_image(pid: str, ep_num: int, img_id: str):
         _project_update(pid, {"episode_plans": plans, "updated": now})
     except Exception:
         pass
+
+
+def _clip_text(text: str, limit: int) -> str:
+    text = (text or "").strip()
+    return text[:limit] + ("…" if len(text) > limit else "")
+
+
+def build_storyboard_prompt(
+    *,
+    ep_num: int,
+    title: str = "",
+    goal: str = "",
+    conflict: str = "",
+    hook: str = "",
+    script_content: str = "",
+    worldbuilding: str = "",
+    characters: str = "",
+    project_title: str = "",
+    work_type: str = "",
+    video_duration: str = "",
+    shot_count: str = "",
+    style: str = "",
+    mood: str = "",
+    color_scheme: str = "",
+    environment: str = "",
+    special_requirements: str = "",
+    character_reference_image_url: str = "",
+    character_reference_image_urls: list[str] | None = None,
+) -> str:
+    reference_urls = []
+    for url in (character_reference_image_urls or []):
+        clean_url = str(url or "").strip()
+        if clean_url and clean_url not in reference_urls:
+            reference_urls.append(clean_url)
+    if character_reference_image_url and character_reference_image_url not in reference_urls:
+        reference_urls.append(character_reference_image_url)
+    story_parts = [
+        reference_urls and "Character Reference Images:\n" + "\n".join(f"- {url}" for url in reference_urls),
+        f"第{ep_num}集《{title or '未命名'}》",
+        goal and f"本集目标：{goal}",
+        conflict and f"主要冲突：{conflict}",
+        hook and f"结尾钩子：{hook}",
+        worldbuilding and f"世界观：{_clip_text(worldbuilding, 900)}",
+        characters and f"主要角色：{_clip_text(characters, 900)}",
+        script_content and f"正文片段：{_clip_text(script_content, 1600)}",
+    ]
+    story_text = "\n".join(part for part in story_parts if part)
+    special_text = special_requirements.strip() or "严格保持角色、服装、发型、道具和场景连续性。"
+    reference_note = (
+        f"已选择角色设定图参考：{character_reference_image_url}\n"
+        if character_reference_image_url else
+        "已要求上传角色设定图作为参考图（Character Reference）。\n"
+    )
+    return f"""上传角色设定图作为参考图（Character Reference）。
+{reference_note}
+
+# 电影级AI视频制作分镜蓝图
+生成一张超高清、电影工业级视频制作故事板（Storyboard Blueprint），竖版排版（Poster Layout）。
+整体风格为：
+
+导演分镜图（Storyboard） + 人物设定集（Character Sheet） + 场景设定集（Environment Sheet） + 关键帧规划（Keyframe Board）
+视觉效果参考：
+
+* Netflix影视前期开发板
+* Pixar Storyboard Package
+* Midjourney Film Production Board
+* Unreal Engine Cinematic Planning Sheet
+* AI视频制作蓝图
+
+要求信息密度高但结构清晰，专业、简洁、高完成度，可直接作为AI视频生成参考图。
+
+# 【最高优先级：角色一致性锁定】
+严格以我上传的角色设定图作为唯一角色参考标准。
+所有分镜中的角色必须100%继承参考图特征：
+
+### 人物锁定项
+* 面部结构一致
+* 五官比例一致
+* 发型一致
+* 发色一致
+* 肤色一致
+* 身材比例一致
+* 年龄一致
+* 服装一致
+* 配饰一致
+* 道具一致
+* 材质一致
+
+禁止：
+* 换脸
+* 发型变化
+* 衣服变化
+* 性别变化
+* 年龄变化
+* 风格漂移
+* 体型变化
+* 角色重设计
+
+所有分镜视为同一个角色连续拍摄。
+Character Consistency Priority: Ultra High
+Identity Preservation: 100%
+Reference Character Lock: Enabled
+
+# 【核心目标】
+1. 角色一致性
+2. 场景一致性
+3. 镜头连续性
+4. 转场逻辑清晰
+5. 关键帧可直接用于AI视频生成
+6. 保持电影镜头语言
+7. 保持角色与场景的统一视觉体系
+
+# 【项目基础设定】
+项目名称：
+【{project_title or title or '未命名项目'}】
+
+项目类型：
+【{work_type or '短剧'}】
+
+视频时长：
+【{video_duration or '10秒'}】
+
+镜头数量：
+【{shot_count or '6个关键镜头'}】
+
+整体风格：
+【{style or '电影级写实，高完成度影视前期开发板'}】
+
+核心情绪：
+【{mood or '紧张、克制、强叙事'}】
+
+色彩方案：
+【{color_scheme or '高对比电影色彩，统一冷暖关系'}】
+
+环境设定：
+【{environment or _clip_text(worldbuilding, 500) or '基于当前剧集世界观自动设计统一场景'}】
+
+镜头叙事：
+【根据当前集目标、冲突、钩子和正文片段自动拆解连续关键帧】
+
+# 【场景参考锁定】
+场景设定区输出统一环境参考，包括：
+* 建筑风格
+* 空间布局
+* 灯光方案
+* 色彩体系
+* 道具体系
+* 材质风格
+
+所有分镜必须基于同一场景世界观。
+禁止：场景随机变化、光影逻辑错误、时间线错乱、空间关系混乱。
+Environment Consistency: Ultra High
+
+# 【整体版式布局】
+保留4大模块：
+
+### 顶部
+项目基础信息栏，显示：项目名称、视频类型、总时长、风格关键词、色彩关键词。
+
+### 左上
+角色设定区，包含：角色全身图、正面图、侧面图、半身特写、表情参考、服装参考、道具参考。
+标注：Character Reference / Main Character Sheet
+
+### 右上
+场景设定区，包含：主场景全景、关键空间、灯光参考、色彩参考、环境氛围参考。
+标注：Environment Design / Location Reference
+
+### 中下区域
+核心故事板区作为主体内容展示。
+
+# 【故事板要求】
+根据剧情自动拆解为连续关键镜头。
+采用：2列 × N行 或 4列 × N行 布局。
+要求：每个镜头严格16:9比例、黑色细边框、排列工整、连续叙事、明确动作推进、明确情绪变化、明确空间变化。
+
+# 【镜头语言要求】
+自动设计 Establishing Shot、Wide Shot、Medium Shot、Close Up、Extreme Close Up。
+结合推镜、拉镜、摇镜、跟拍、环绕镜头、POV镜头，形成完整电影化镜头链。
+
+# 【每个分镜下方必须包含】
+镜号、时间段、秒数、景别、运镜、画面内容、角色动作、角色台词、情绪状态、音效、配乐说明、转场方式。
+所有说明文字放在分镜下方，禁止覆盖画面。
+
+# 【剧情拆解】
+根据以下内容自动拆解连续关键帧：
+
+【完整剧情描述】
+{story_text}
+
+【特殊要求】
+* {special_text}
+
+# 【视觉质量要求】
+电影级，Ultra Detailed，8K，Cinematic Storyboard，Production Ready，Professional Film Previsualization，Sharp Focus，High Contrast，High Readability，Clean Layout，Premium Design，Masterpiece。
+
+# 【文字生成要求】
+所有中文标题与说明：排版工整、字体统一、高清可读、无乱码、无拼写错误、无随机字符。
+
+# 【负面提示词】
+low quality, blurry, distorted face, inconsistent character, character drift, different hairstyle, different outfit, extra limbs, duplicate person, bad anatomy, wrong perspective, text overlapping image, unreadable text, watermark, logo, low resolution, scene inconsistency, style drift, random objects, cropped body, malformed hands, duplicated storyboard frame, non-16:9 frame, messy layout, excessive decoration, garbled text
+
+Use uploaded character reference image as the absolute character identity source. Use uploaded environment reference image as the absolute scene design source. Maintain 100% consistency across all storyboard frames. No character drift, no costume drift, no hairstyle drift, no environment drift."""
+
+
+def _clean_character_references(items) -> list[dict]:
+    refs = []
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        url = str(item.get("url") or "").strip()
+        if not url:
+            continue
+        name = str(item.get("name") or "").strip() or "Unnamed character"
+        char_id = str(item.get("charId") or item.get("characterId") or "").strip()
+        refs.append({"name": name, "url": url, "charId": char_id})
+    return refs
+
+
+def build_storyboard_prompt_preview_messages(base_prompt: str, character_references: list[dict]) -> list[dict]:
+    refs_text = "\n".join(
+        f"- {ref.get('name') or 'Unnamed character'}: {ref.get('url') or ''}"
+        for ref in character_references
+    )
+    system = (
+        "You are a cinematic AI storyboard prompt director. "
+        "Rewrite the provided blueprint into one complete final image generation prompt. "
+        "Preserve all character identity locks, reference image URLs, layout requirements, negative prompt, "
+        "and shot breakdown requirements. Output the final image generation prompt only."
+    )
+    user = f"""Character reference identities:
+{refs_text}
+
+Storyboard blueprint:
+{base_prompt}
+
+Return one polished final image generation prompt for preview."""
+    return [
+        {"role": "system", "content": system},
+        {"role": "user", "content": user},
+    ]
 
 
 def _save_proj(data: dict) -> str:
@@ -1052,12 +1334,57 @@ async def delete_character_image(pid: str, cid: str, img_id: str):
     return {"ok": True}
 
 
+@app.post("/api/project/{pid}/episodes/{ep_num}/storyboard-prompt")
+async def generate_storyboard_prompt(pid: str, ep_num: int, req: Request):
+    body = await req.json()
+    character_references = _clean_character_references(body.get("characterReferences") or [])
+    if not character_references:
+        raise HTTPException(400, "请先选择角色设定图并告知角色是谁")
+
+    reference_urls = [item["url"] for item in character_references]
+    base_prompt = build_storyboard_prompt(
+        ep_num=ep_num,
+        title=(body.get("title") or "").strip(),
+        goal=(body.get("goal") or "").strip(),
+        conflict=(body.get("conflict") or "").strip(),
+        hook=(body.get("hook") or "").strip(),
+        script_content=(body.get("scriptContent") or "").strip(),
+        worldbuilding=(body.get("worldbuilding") or "").strip(),
+        characters=(body.get("characters") or "").strip(),
+        project_title=(body.get("projectTitle") or "").strip(),
+        work_type=(body.get("workType") or "").strip(),
+        video_duration=(body.get("videoDuration") or "").strip(),
+        shot_count=(body.get("shotCount") or "").strip(),
+        style=(body.get("style") or "").strip(),
+        mood=(body.get("mood") or "").strip(),
+        color_scheme=(body.get("colorScheme") or "").strip(),
+        environment=(body.get("environment") or "").strip(),
+        special_requirements=(body.get("specialRequirements") or "").strip(),
+        character_reference_image_url=reference_urls[0],
+        character_reference_image_urls=reference_urls,
+    )
+    messages = build_storyboard_prompt_preview_messages(base_prompt, character_references)
+    _ensure_openai_config()
+    resp = client.chat.completions.create(
+        model=MODEL,
+        max_tokens=4000,
+        temperature=0.55,
+        stream=False,
+        messages=messages,
+    )
+    prompt = (resp.choices[0].message.content or "").strip()
+    if not prompt:
+        raise HTTPException(500, "分镜图提示词生成失败")
+    return JSONResponse({"prompt": prompt})
+
+
 @app.post("/api/project/{pid}/episodes/{ep_num}/generate-storyboard-image")
 async def generate_storyboard_image(pid: str, ep_num: int, req: Request):
     body = await req.json()
     model = body.get("model", "wan2.7-image-pro")
     count = max(1, min(int(body.get("count") or 1), 4))
     custom_prompt = (body.get("prompt") or "").strip()
+    prompt_is_final = bool(body.get("promptIsFinal"))
     title = (body.get("title") or "").strip()
     goal = (body.get("goal") or "").strip()
     conflict = (body.get("conflict") or "").strip()
@@ -1065,29 +1392,82 @@ async def generate_storyboard_image(pid: str, ep_num: int, req: Request):
     script_content = (body.get("scriptContent") or "").strip()
     worldbuilding = (body.get("worldbuilding") or "").strip()
     characters = (body.get("characters") or "").strip()
+    project_title = (body.get("projectTitle") or "").strip()
+    work_type = (body.get("workType") or "").strip()
+    video_duration = (body.get("videoDuration") or "").strip()
+    shot_count = (body.get("shotCount") or "").strip()
+    style = (body.get("style") or "").strip()
+    mood = (body.get("mood") or "").strip()
+    color_scheme = (body.get("colorScheme") or "").strip()
+    environment = (body.get("environment") or "").strip()
+    special_requirements = (body.get("specialRequirements") or "").strip()
+    character_id = (body.get("characterId") or "").strip()
+    character_ids_raw = body.get("characterIds") or []
+    if isinstance(character_ids_raw, str):
+        character_ids = [character_ids_raw] if character_ids_raw else []
+    else:
+        character_ids = [str(item or "").strip() for item in character_ids_raw if str(item or "").strip()]
+    character_reference_image_url = (body.get("characterReferenceImageUrl") or "").strip()
+    character_references = _clean_character_references(body.get("characterReferences") or [])
+    reference_urls_raw = body.get("characterReferenceImageUrls") or []
+    if isinstance(reference_urls_raw, str):
+        character_reference_image_urls = [reference_urls_raw] if reference_urls_raw else []
+    else:
+        character_reference_image_urls = [
+            str(item or "").strip()
+            for item in reference_urls_raw
+            if str(item or "").strip()
+        ]
+    if character_reference_image_url and character_reference_image_url not in character_reference_image_urls:
+        character_reference_image_urls.insert(0, character_reference_image_url)
 
     if custom_prompt:
+        special_requirements = "\n".join(
+            item for item in [special_requirements, f"用户补充提示词：{custom_prompt}"] if item
+        )
+    prompt_text = build_storyboard_prompt(
+        ep_num=ep_num,
+        title=title,
+        goal=goal,
+        conflict=conflict,
+        hook=hook,
+        script_content=script_content,
+        worldbuilding=worldbuilding,
+        characters=characters,
+        project_title=project_title,
+        work_type=work_type,
+        video_duration=video_duration,
+        shot_count=shot_count,
+        style=style,
+        mood=mood,
+        color_scheme=color_scheme,
+        environment=environment,
+        special_requirements=special_requirements,
+        character_reference_image_url=character_reference_image_url,
+        character_reference_image_urls=character_reference_image_urls,
+    )
+    if prompt_is_final and custom_prompt:
         prompt_text = custom_prompt
-    else:
-        script_excerpt = script_content[:900] + ("…" if len(script_content) > 900 else "")
-        prompt_text = f"""第{ep_num}集《{title or '未命名'}》分镜图，横版电影分镜设计稿，6格关键镜头连续画面。
-本集目标：{goal}
-主要冲突：{conflict}
-结尾钩子：{hook}
-世界观：{worldbuilding[:700]}
-主要角色：{characters[:900]}
-正文片段：{script_excerpt}
-要求：每格构图清晰，镜头语言明确，包含景别变化、人物走位、动作瞬间、光影氛围和场景调度；统一角色外貌与服装，写实影视概念设计，专业 storyboard sheet，cinematic lighting，高细节，横向构图，不要水印，不要乱码文字。"""
 
     started = []
 
     async def _run_one(task_id: str):
         key = f"{pid}:{ep_num}:{task_id}"
         try:
-            img_data = await _image_bytes_from_prompt(model, prompt_text, size="1536*1024")
+            img_data = await _image_bytes_from_prompt(model, prompt_text, size="1024*1440")
             path = f"{pid}/storyboards/ep{ep_num}_{task_id}.webp"
             public_url = _storage_upload(path, img_data, "image/webp")
-            _db_add_storyboard_image(pid, ep_num, task_id, public_url)
+            _db_add_storyboard_image_with_meta(pid, ep_num, {
+                "id": task_id,
+                "url": public_url,
+                "prompt": prompt_text,
+                "model": model,
+                "characterId": character_id,
+                "characterIds": character_ids,
+                "characterReferenceImageUrl": character_reference_image_url,
+                "characterReferenceImageUrls": character_reference_image_urls,
+                "characterReferences": character_references,
+            })
         except Exception as e:
             print(f"[storyboard-image] 生成失败 {key}: {e}")
         finally:

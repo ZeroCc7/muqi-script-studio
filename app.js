@@ -19,6 +19,22 @@ const tagOptions = {
   emotionalTone: ["爽文", "甜宠", "虐恋", "搞笑", "热血", "治愈", "轻松", "腹黑", "扮猪吃虎", "升级练功", "杀伐果断", "智商在线", "悲剧", "暗黑", "唯美", "恐怖", "烧脑", "励志", "爆笑", "温馨", "沙雕"],
 };
 
+const appConfigFields = [
+  { key: "OPENAI_API_KEY", label: "OpenAI API Key", secret: true, placeholder: "sk-..." },
+  { key: "OPENAI_BASE_URL", label: "OpenAI Base URL", placeholder: "https://api.openai.com/v1" },
+  { key: "OPENAI_MODEL_ID", label: "OpenAI Model", placeholder: "gpt-4o" },
+  { key: "DASHSCOPE_API_KEY", label: "DashScope API Key", secret: true, placeholder: "可选，留空则复用 OpenAI Key" },
+  { key: "IMAGE_API_KEY", label: "Image API Key", secret: true, placeholder: "可选，留空则复用 OpenAI Key" },
+  { key: "IMAGE_BASE_URL", label: "Image Base URL", placeholder: "https://api.openai.com/v1" },
+  { key: "DATABASE_URL", label: "Database URL", secret: true, placeholder: "postgresql://postgres:password@127.0.0.1:5432/muqi" },
+  { key: "ATTACHMENT_STORAGE", label: "Attachment Storage", placeholder: "local" },
+  { key: "UPLOAD_DIR", label: "Upload Dir", placeholder: "uploads" },
+  { key: "UPLOAD_URL_PREFIX", label: "Upload URL Prefix", placeholder: "/uploads" },
+  { key: "SUPABASE_URL", label: "Supabase URL", placeholder: "https://xxxx.supabase.co" },
+  { key: "SUPABASE_SECRET_KEY", label: "Supabase Secret Key", secret: true, placeholder: "可选" },
+  { key: "SUPABASE_BUCKET", label: "Supabase Bucket", placeholder: "character-images" },
+];
+
 const app = document.querySelector("#app");
 const portal = document.querySelector("#portal");
 let saveTimer = null;
@@ -28,6 +44,7 @@ const _anim = { navDone: false, lastView: null, lastStep: null, bubbleCount: 0 }
 
 render();
 initParticles();
+loadAppConfig();
 
 state._serverLoading = true;
 render();
@@ -73,6 +90,21 @@ portal.addEventListener("change", (e) => {
 });
 document.addEventListener("mouseup", captureSelection);
 document.addEventListener("keyup", captureSelection);
+
+async function loadAppConfig(autoOpen = true) {
+  try {
+    const res = await fetch("/api/app-config");
+    if (!res.ok) throw new Error(`app-config: ${res.status}`);
+    state.appConfig = await res.json();
+    if (autoOpen && !state.appConfig.configured) {
+      state.modal = { type: "app-settings", values: { ...(state.appConfig.values || {}) } };
+    }
+  } catch (err) {
+    console.error("[幕启] app config load failed", err);
+    state.appConfig = { configured: false, values: {}, masked: {}, effectiveMasked: {}, path: "" };
+  }
+  render();
+}
 
 function loadState() {
   try {
@@ -130,6 +162,7 @@ function normalizeState(raw) {
     showOutlineRegen: false,
     outlineRegenContext: "",
     episodeTab: "plan",
+    appConfig: null,
   };
   if (!next.scripts.find((script) => script.id === next.activeScriptId)) {
     next.activeScriptId = next.scripts[0]?.id;
@@ -392,6 +425,7 @@ function render() {
 }
 
 function renderTopNav() {
+  const configWarn = state.appConfig && !state.appConfig.configured;
   return `
     <header class="top-nav">
       <div class="nav-inner">
@@ -399,6 +433,10 @@ function renderTopNav() {
           <img src="./images/logo.png" class="brand-logo-img" alt="幕启 Script Studio" />
           <span class="brand-title">幕启 Script Studio</span>
         </div>
+        <div class="nav-spacer"></div>
+        <button class="ghost-button app-settings-btn" type="button" data-action="open-app-settings">
+          设置${configWarn ? `<span class="settings-warn-dot"></span>` : ""}
+        </button>
       </div>
     </header>
   `;
@@ -1456,7 +1494,7 @@ function renderStepSix(script) {
   const editorText = isGenerating ? state.generation.text : episode?.scriptContent;
   return `
     ${renderStepHead(6, "逐集生成正文", "生成、重写、保存版本都在当前页面完成。", `<button class="ghost-button cyan" type="button" data-action="validate-script">校验</button>`)}
-    <section class="panel panel-pad">
+    <section class="panel panel-pad script-writing-panel">
       ${!script.episodes.length ? `
         <div class="empty-state">
           <div>
@@ -1541,8 +1579,77 @@ function renderPortal() {
   portal.onclick = onClick;
 }
 
+function renderAppSettingsModal(modal) {
+  const config = state.appConfig || {};
+  const values = modal.values || config.values || {};
+  const effectiveMasked = config.effectiveMasked || {};
+  const fields = appConfigFields.map((field) => {
+    const value = values[field.key] || "";
+    const effective = effectiveMasked[field.key] || "";
+    const placeholder = value ? field.placeholder : (effective ? `当前生效：${effective}` : field.placeholder);
+    return `
+      <label class="config-field">
+        <span>${escapeHtml(field.label)} <code>${escapeHtml(field.key)}</code></span>
+        <input
+          type="${field.secret ? "password" : "text"}"
+          data-config-key="${escapeAttr(field.key)}"
+          value="${escapeAttr(value)}"
+          placeholder="${escapeAttr(placeholder)}"
+          autocomplete="off"
+        />
+      </label>
+    `;
+  }).join("");
+  return `
+    <div class="modal-backdrop">
+      <section class="modal modal-app-settings">
+        <header class="modal-head">
+          <h3>应用设置</h3>
+          <button class="icon-button" data-action="close-modal">×</button>
+        </header>
+        <div class="modal-body config-body">
+          ${config.configured ? "" : `<div class="config-alert">请先配置 OPENAI_API_KEY。保存后重启应用生效。</div>`}
+          <div class="config-path">用户配置文件：${escapeHtml(config.path || "加载中…")}</div>
+          <div class="config-grid">${fields}</div>
+        </div>
+        <footer class="modal-actions">
+          <button class="ghost-button" data-action="close-modal">取消</button>
+          <button class="primary-button violet" data-action="save-app-settings" ${modal.saving ? "disabled" : ""}>
+            ${modal.saving ? "保存中…" : "保存设置"}
+          </button>
+        </footer>
+      </section>
+    </div>
+  `;
+}
+
+function storyboardReferenceOptions(script, selectedUrls = []) {
+  const options = [];
+  const selectedList = Array.isArray(selectedUrls)
+    ? selectedUrls.filter(Boolean)
+    : (selectedUrls ? [selectedUrls] : []);
+  (script?.characters || []).forEach((char) => {
+    (char.images || []).forEach((img, index) => {
+      if (!img?.url) return;
+      options.push({
+        charId: char.id,
+        charName: char.name || "未命名角色",
+        imgId: img.id || `${char.id}-${index}`,
+        url: img.url,
+      });
+    });
+  });
+  return {
+    options,
+    selected: selectedList.length ? selectedList : (options[0]?.url ? [options[0].url] : []),
+  };
+}
+
 function renderModal() {
   const modal = state.modal;
+  if (modal.type === "app-settings") {
+    return renderAppSettingsModal(modal);
+  }
   if (modal.type === "delete") {
     const script = state.scripts.find((item) => item.id === modal.scriptId);
     return `
@@ -1614,17 +1721,55 @@ function renderModal() {
       </div>`;
   }
   if (modal.type === "gen-storyboard-confirm") {
+    const script = activeScript();
+    const refs = storyboardReferenceOptions(script, modal.characterReferenceImageUrls || modal.characterReferenceImageUrl);
+    const selectedRefs = refs.options.filter((item) => refs.selected.includes(item.url));
+    const selectedRef = selectedRefs.length === 1
+      ? selectedRefs[0]
+      : (selectedRefs.length > 1 ? { charName: `${selectedRefs.length} 张参考图` } : null);
+    const refNameMap = new Map((modal.characterReferences || []).map((item) => [item.url, item.name]));
+    const refHtml = refs.options.length ? refs.options.map((item) => `
+      <label class="storyboard-ref-option ${refs.selected.includes(item.url) ? "selected" : ""}">
+        <input
+          type="checkbox"
+          name="storyboard-character-ref"
+          data-storyboard-ref
+          data-char-id="${escapeAttr(item.charId)}"
+          value="${escapeAttr(item.url)}"
+          ${refs.selected.includes(item.url) ? "checked" : ""}
+        />
+        <img src="${escapeAttr(imgSrc(item.url))}" alt="${escapeAttr(item.charName)}" />
+        <span>${escapeHtml(item.charName)}</span>
+        <input class="storyboard-ref-name-input" data-storyboard-ref-name data-url="${escapeAttr(item.url)}" value="${escapeAttr(refNameMap.get(item.url) || item.charName)}" placeholder="是谁" />
+      </label>
+    `).join("") : `<div class="config-alert">请先在角色设定页上传或生成角色设定图，再生成分镜图。</div>`;
     return `
       <div class="modal-backdrop">
-        <section class="modal modal-gen-image">
+        <section class="modal modal-gen-image modal-storyboard-gen">
           <header class="modal-head"><h3>生成分镜图</h3><button class="icon-button" data-action="close-modal">×</button></header>
           <div class="modal-body gen-image-body">
             <div class="gen-image-field">
+              <label class="field-title">角色设定图参考</label>
+              <div class="storyboard-ref-grid">${refHtml}</div>
+              ${selectedRef ? `<p class="subtle-note">将以「${escapeHtml(selectedRef.charName)}」的设定图作为角色一致性基准。</p>` : ""}
+            </div>
+            <div class="storyboard-param-grid hidden">
+              <label class="gen-image-field"><span class="field-title">视频时长</span><input data-ui="storyboard-duration" value="${escapeAttr(modal.videoDuration || "10秒")}" /></label>
+              <label class="gen-image-field"><span class="field-title">镜头数量</span><input data-ui="storyboard-shot-count" value="${escapeAttr(modal.shotCount || "6个关键镜头")}" /></label>
+              <label class="gen-image-field"><span class="field-title">整体风格</span><input data-ui="storyboard-style" value="${escapeAttr(modal.style || "电影级写实，高完成度影视前期开发板")}" /></label>
+              <label class="gen-image-field"><span class="field-title">核心情绪</span><input data-ui="storyboard-mood" value="${escapeAttr(modal.mood || "紧张、克制、强叙事")}" /></label>
+              <label class="gen-image-field"><span class="field-title">色彩方案</span><input data-ui="storyboard-color" value="${escapeAttr(modal.colorScheme || "高对比电影色彩，统一冷暖关系")}" /></label>
+              <label class="gen-image-field"><span class="field-title">环境设定</span><input data-ui="storyboard-environment" value="${escapeAttr(modal.environment || "")}" /></label>
+            </div>
+            <div class="gen-image-field hidden">
+              <label class="field-title">特殊要求</label>
+              <textarea class="storyboard-small-textarea" data-ui="storyboard-special">${escapeHtml(modal.specialRequirements || "")}</textarea>
+            </div>
+            <div class="gen-image-field">
               <label class="field-title gen-prompt-label">
-                分镜提示词<span class="muted">（可直接修改）</span>
-                <button class="ghost-button gen-prompt-btn" type="button" data-action="copy-modal-prompt">复制提示词</button>
+                AI 生成分镜图提示词预览<span class="muted">（可确认前修改）</span>
               </label>
-              <textarea class="gen-prompt-textarea" data-ui="gen-prompt-input">${escapeHtml(modal.prompt || "")}</textarea>
+              <textarea class="gen-prompt-textarea" data-ui="gen-prompt-input" placeholder="选择角色设定图并填写是谁后，点击下方 AI 生成提示词预览。">${escapeHtml(modal.prompt || "")}</textarea>
             </div>
             <div class="gen-image-field">
               <label class="field-title">生成模型</label>
@@ -1643,7 +1788,8 @@ function renderModal() {
           </div>
           <footer class="modal-actions">
             <button class="ghost-button" data-action="close-modal">取消</button>
-            <button class="primary-button" data-action="confirm-gen-storyboard">✦ 开始生成</button>
+            <button class="ghost-button" data-action="generate-storyboard-prompt" ${refs.options.length && !modal.promptLoading ? "" : "disabled"}>${modal.promptLoading ? "AI 生成中..." : "AI 生成提示词预览"}</button>
+            <button class="primary-button" data-action="confirm-gen-storyboard" ${refs.options.length && (modal.prompt || "").trim() && !modal.promptLoading ? "" : "disabled"}>✦ 开始生成</button>
           </footer>
         </section>
       </div>`;
@@ -1734,6 +1880,50 @@ function onClick(event) {
   if (!button) return;
   const action = button.dataset.action;
   const script = activeScript();
+
+  if (action === "open-app-settings") {
+    state.modal = { type: "app-settings", values: { ...(state.appConfig?.values || {}) } };
+    renderPortal();
+    loadAppConfig(false).then(() => {
+      if (state.modal?.type === "app-settings") {
+        state.modal.values = { ...(state.appConfig?.values || {}) };
+        renderPortal();
+      }
+    });
+    return;
+  }
+
+  if (action === "save-app-settings") {
+    if (state.modal?.type !== "app-settings") return;
+    const values = {};
+    document.querySelectorAll("[data-config-key]").forEach((input) => {
+      values[input.dataset.configKey] = input.value.trim();
+    });
+    state.modal.saving = true;
+    renderPortal();
+    fetch("/api/app-config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(values),
+    })
+      .then((r) => {
+        if (!r.ok) throw new Error(`app-config-save: ${r.status}`);
+        return r.json();
+      })
+      .then((data) => {
+        state.appConfig = data;
+        state.modal = { type: "app-settings", values: { ...(data.values || {}) } };
+        toast("设置已保存，重启应用后生效。");
+        render();
+      })
+      .catch((err) => {
+        console.error("[幕启] app config save failed", err);
+        if (state.modal?.type === "app-settings") state.modal.saving = false;
+        toast("设置保存失败，请重试。");
+        renderPortal();
+      });
+    return;
+  }
 
   if (action === "new-script") {
     const next = createBlankScript();
@@ -2301,14 +2491,61 @@ function onClick(event) {
   if (action === "generate-storyboard-image" && script) {
     const ep = script.episodes.find((e) => e.id === button.dataset.epId);
     if (ep && !ep._storyboardGenerating) {
+      const refs = storyboardReferenceOptions(script);
       state.modal = {
         type: "gen-storyboard-confirm",
         epId: ep.id,
-        prompt: storyboardPromptFromEpisode(script, ep),
+        prompt: "",
         model: "wan2.7-image-pro",
         count: 2,
+        characterReferenceImageUrl: refs.selected[0] || "",
+        characterReferenceImageUrls: refs.selected,
+        characterId: refs.options.find((item) => item.url === refs.selected[0])?.charId || "",
+        characterIds: refs.options.filter((item) => refs.selected.includes(item.url)).map((item) => item.charId),
+        videoDuration: "10秒",
+        shotCount: "6个关键镜头",
+        style: "电影级写实，高完成度影视前期开发板",
+        mood: "紧张、克制、强叙事",
+        colorScheme: "高对比电影色彩，统一冷暖关系",
+        environment: "",
+        specialRequirements: "",
       };
       renderPortal();
+    }
+  }
+
+  if (action === "generate-storyboard-prompt" && script) {
+    const modal = state.modal;
+    const ep = script.episodes.find((e) => e.id === modal?.epId);
+    const options = collectStoryboardModalOptions(modal);
+    if (!options.characterReferences.length) {
+      toast("请先选择角色设定图，并填写是谁。");
+      return;
+    }
+    state.modal = {
+      ...modal,
+      ...options,
+      promptLoading: true,
+    };
+    renderPortal();
+    if (ep) {
+      generateStoryboardPromptPreview(script, ep, options)
+        .then((prompt) => {
+          if (state.modal?.type === "gen-storyboard-confirm" && state.modal.epId === ep.id) {
+            state.modal.prompt = prompt;
+            state.modal.promptReferencesKey = storyboardReferencesKey(options.characterReferences);
+            state.modal.promptLoading = false;
+            renderPortal();
+          }
+        })
+        .catch((err) => {
+          console.error("storyboard prompt gen error:", err);
+          if (state.modal?.type === "gen-storyboard-confirm" && state.modal.epId === ep.id) {
+            state.modal.promptLoading = false;
+            renderPortal();
+          }
+          toast("分镜图提示词生成失败，请重试。");
+        });
     }
   }
 
@@ -2318,10 +2555,44 @@ function onClick(event) {
     const prompt = document.querySelector('[data-ui="gen-prompt-input"]')?.value.trim() || modal?.prompt || "";
     const model = document.querySelector('[data-ui="gen-model-select"]')?.value || modal?.model || "wan2.7-image-pro";
     const count = Number(document.querySelector('[data-ui="gen-count-select"]')?.value || modal?.count || 1);
+    const refInputs = Array.from(document.querySelectorAll('[data-storyboard-ref]:checked'));
+    const referenceUrls = refInputs.map((input) => input.value).filter(Boolean);
+    const characterIds = refInputs.map((input) => input.dataset.charId).filter(Boolean);
+    const options = {
+      characterReferenceImageUrl: referenceUrls[0] || "",
+      characterReferenceImageUrls: referenceUrls,
+      characterId: characterIds[0] || "",
+      characterIds,
+      videoDuration: document.querySelector('[data-ui="storyboard-duration"]')?.value.trim() || modal?.videoDuration || "",
+      shotCount: document.querySelector('[data-ui="storyboard-shot-count"]')?.value.trim() || modal?.shotCount || "",
+      style: document.querySelector('[data-ui="storyboard-style"]')?.value.trim() || modal?.style || "",
+      mood: document.querySelector('[data-ui="storyboard-mood"]')?.value.trim() || modal?.mood || "",
+      colorScheme: document.querySelector('[data-ui="storyboard-color"]')?.value.trim() || modal?.colorScheme || "",
+      environment: document.querySelector('[data-ui="storyboard-environment"]')?.value.trim() || modal?.environment || "",
+      specialRequirements: document.querySelector('[data-ui="storyboard-special"]')?.value.trim() || modal?.specialRequirements || "",
+    };
+    if (!options.characterReferenceImageUrls.length) {
+      toast("请先选择角色设定图。");
+      return;
+    }
+    Object.assign(options, collectStoryboardModalOptions(modal), { promptIsFinal: true });
+    if (!prompt) {
+      toast("请先生成分镜图提示词预览。");
+      return;
+    }
+    if (storyboardReferencesKey(options.characterReferences) !== modal.promptReferencesKey) {
+      toast("角色设定图或身份已变化，请重新生成提示词预览。");
+      return;
+    }
     state.modal = null;
     renderPortal();
     if (ep) {
-      generateStoryboardImages(script, ep, prompt, model, count).catch((err) => {
+      Object.assign(options, { promptIsFinal: true });
+      if (!prompt) {
+        toast("请先生成分镜图提示词预览。");
+        return;
+      }
+      generateStoryboardImages(script, ep, prompt, options.model || model, options.count || count, options).catch((err) => {
         console.error("storyboard image gen error:", err);
         toast("分镜图生成失败，请重试。");
         ep._storyboardGenerating = false;
@@ -2812,24 +3083,92 @@ function storyboardPromptFromEpisode(script, ep) {
   return parts.filter(Boolean).join("\n");
 }
 
-async function generateStoryboardImages(script, ep, prompt, model = "wan2.7-image-pro", count = 1) {
+function collectStoryboardReferencesFromModal() {
+  const nameInputs = Array.from(document.querySelectorAll("[data-storyboard-ref-name]"));
+  return Array.from(document.querySelectorAll("[data-storyboard-ref]:checked")).map((input) => {
+    const nameInput = nameInputs.find((item) => item.dataset.url === input.value);
+    return {
+      url: input.value,
+      charId: input.dataset.charId || "",
+      name: nameInput?.value.trim() || "未命名角色",
+    };
+  }).filter((item) => item.url);
+}
+
+function collectStoryboardModalOptions(modal = {}) {
+  const characterReferences = collectStoryboardReferencesFromModal();
+  const referenceUrls = characterReferences.map((item) => item.url);
+  const characterIds = characterReferences.map((item) => item.charId).filter(Boolean);
+  return {
+    model: document.querySelector('[data-ui="gen-model-select"]')?.value || modal?.model || "wan2.7-image-pro",
+    count: Number(document.querySelector('[data-ui="gen-count-select"]')?.value || modal?.count || 1),
+    characterReferenceImageUrl: referenceUrls[0] || "",
+    characterReferenceImageUrls: referenceUrls,
+    characterId: characterIds[0] || "",
+    characterIds,
+    characterReferences,
+    videoDuration: modal?.videoDuration || "10秒",
+    shotCount: modal?.shotCount || "6个关键镜头",
+    style: modal?.style || "电影级写实，高完成度影视前期开发板",
+    mood: modal?.mood || "紧张、克制、强叙事",
+    colorScheme: modal?.colorScheme || "高对比电影色彩，统一冷暖关系",
+    environment: modal?.environment || "",
+    specialRequirements: modal?.specialRequirements || "",
+  };
+}
+
+function storyboardReferencesKey(refs = []) {
+  return refs.map((item) => `${item.url}|${item.name}`).join("||");
+}
+
+function storyboardRequestPayload(script, ep, options = {}, prompt = "") {
+  return {
+    prompt,
+    model: options.model || "wan2.7-image-pro",
+    count: options.count || 1,
+    title: ep.title || "",
+    goal: ep.goal || "",
+    conflict: ep.conflict || "",
+    hook: ep.hook || "",
+    scriptContent: ep.scriptContent || "",
+    worldbuilding: script.worldbuilding || "",
+    characters: buildCharactersText(script),
+    projectTitle: script.name || "",
+    workType: script.storyPositioning?.workType || "",
+    videoDuration: options.videoDuration || "10秒",
+    shotCount: options.shotCount || "6个关键镜头",
+    style: options.style || "电影级写实，高完成度影视前期开发板",
+    mood: options.mood || "紧张、克制、强叙事",
+    colorScheme: options.colorScheme || "高对比电影色彩，统一冷暖关系",
+    environment: options.environment || "",
+    specialRequirements: options.specialRequirements || "",
+    characterId: options.characterId || "",
+    characterIds: options.characterIds || [],
+    characterReferenceImageUrl: options.characterReferenceImageUrl || "",
+    characterReferenceImageUrls: options.characterReferenceImageUrls || [],
+    characterReferences: options.characterReferences || [],
+    promptIsFinal: !!options.promptIsFinal,
+  };
+}
+
+async function generateStoryboardPromptPreview(script, ep, options = {}) {
+  const res = await fetch(`/api/project/${script.id}/episodes/${ep.episodeNumber}/storyboard-prompt`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(storyboardRequestPayload(script, ep, options)),
+  });
+  if (!res.ok) throw new Error(`storyboard-prompt: ${res.status}`);
+  const data = await res.json();
+  return data.prompt || "";
+}
+
+async function generateStoryboardImages(script, ep, prompt, model = "wan2.7-image-pro", count = 1, options = {}) {
   ep._storyboardGenerating = true;
   render();
   const res = await fetch(`/api/project/${script.id}/episodes/${ep.episodeNumber}/generate-storyboard-image`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      prompt: prompt || storyboardPromptFromEpisode(script, ep),
-      model,
-      count,
-      title: ep.title || "",
-      goal: ep.goal || "",
-      conflict: ep.conflict || "",
-      hook: ep.hook || "",
-      scriptContent: ep.scriptContent || "",
-      worldbuilding: script.worldbuilding || "",
-      characters: buildCharactersText(script),
-    }),
+    body: JSON.stringify(storyboardRequestPayload(script, ep, { ...options, model, count }, prompt || "")),
   });
   if (!res.ok) { ep._storyboardGenerating = false; render(); throw new Error(`generate-storyboard-image: ${res.status}`); }
   startStoryboardImgPolling(script);
@@ -2847,7 +3186,16 @@ async function pollStoryboardImagesOnce(script) {
     (data.episodes || []).forEach((item) => {
       const ep = script.episodes.find((e) => String(e.episodeNumber) === String(item.episodeNumber));
       if (!ep) return;
-      const newImgs = (item.storyboardImages || []).map((im) => ({ id: im.id, url: im.url }));
+      const newImgs = (item.storyboardImages || []).map((im) => ({
+        id: im.id,
+        url: im.url,
+        prompt: im.prompt || "",
+        model: im.model || "",
+        characterId: im.characterId || "",
+        characterIds: im.characterIds || [],
+        characterReferenceImageUrl: im.characterReferenceImageUrl || "",
+        characterReferenceImageUrls: im.characterReferenceImageUrls || [],
+      }));
       const oldImgs = ep.storyboardImages || [];
       const sameImgs = newImgs.length === oldImgs.length
         && newImgs.every((img, i) => img.id === oldImgs[i]?.id && img.url === oldImgs[i]?.url);
@@ -4337,7 +4685,16 @@ function serverProjectToScript(data) {
     ep.scriptContent = content;
     ep.summary = plan.summary || "";
     ep.storyboardImages = Array.isArray(plan.storyboardImages)
-      ? plan.storyboardImages.map((img) => ({ id: img.id || uid(), url: img.url }))
+      ? plan.storyboardImages.map((img) => ({
+        id: img.id || uid(),
+        url: img.url,
+        prompt: img.prompt || "",
+        model: img.model || "",
+        characterId: img.characterId || "",
+        characterIds: img.characterIds || [],
+        characterReferenceImageUrl: img.characterReferenceImageUrl || "",
+        characterReferenceImageUrls: img.characterReferenceImageUrls || [],
+      }))
       : [];
     if (content) {
       ep.versions = [{ id: `version-${uid()}`, versionNumber: 1, content, savedAt: data.updated || "", type: "AUTO" }];
@@ -4437,7 +4794,16 @@ function scriptToServerPayload(script) {
           conflict: e.conflict,
           hook: e.hook,
           summary: e.summary || "",
-          storyboardImages: (e.storyboardImages || []).map((img) => ({ id: img.id, url: img.url })),
+          storyboardImages: (e.storyboardImages || []).map((img) => ({
+            id: img.id,
+            url: img.url,
+            prompt: img.prompt || "",
+            model: img.model || "",
+            characterId: img.characterId || "",
+            characterIds: img.characterIds || [],
+            characterReferenceImageUrl: img.characterReferenceImageUrl || "",
+            characterReferenceImageUrls: img.characterReferenceImageUrls || [],
+          })),
         },
       ])
     ),
